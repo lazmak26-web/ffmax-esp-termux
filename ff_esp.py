@@ -28,6 +28,7 @@ def sysbin(name):
     p = os.path.join(SYSBIN, name)
     return p if os.path.exists(p) else name
 
+
 def okp(v):
     return 0x10000 <= v < 0x7FFFFFFFFFFF and (v & 3) == 0
 
@@ -35,16 +36,26 @@ def okp(v):
 class Mem:
     def __init__(self, pid, so):
         self.pid = pid
-        self.fd = os.open("/proc/%d/mem" % pid, os.O_RDONLY)
         self.base = 0
         with open("/proc/%d/maps" % pid) as f:
             for ln in f:
-                if so in ln:
-                    a = int(ln.split("-")[0], 16)
-                    if not self.base or a < self.base:
-                        self.base = a
+                if so not in ln:
+                    continue
+                parts = ln.split()
+                if len(parts) < 6:          # mapping بلا مسار
+                    continue
+                a = int(parts[0].split("-")[0], 16)
+                if not self.base or a < self.base:
+                    self.base = a
         if not self.base:
             raise SystemExit("%s ماشي مابي — دخل للوبي الأول" % so)
+        self.fd = os.open("/proc/%d/mem" % pid, os.O_RDONLY)
+
+    def close(self):
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
 
     def raw(self, a, n):
         try:
@@ -128,7 +139,7 @@ def chain(m):
 
 
 def players(m, mgr, local):
-    seen = {local}
+    seen = {local} if local else set()
     out = []
     for off in O.DICTS:
         for v in dict_vals(m, m.u64(mgr + off)):
@@ -226,17 +237,20 @@ def screen_size():
 
 def game_pid():
     for name in (PKG, PKG + ":unity"):
-        r = subprocess.run([sysbin("pidof"), name], capture_output=True,
-                   text=True).stdout.split()
+        try:
+            r = subprocess.run([sysbin("pidof"), name], capture_output=True,
+                               text=True).stdout.split()
+        except FileNotFoundError:
+            raise SystemExit("pidof ماشي موجود فـ/system/bin")
         if r:
             return int(r[0])
     raise SystemExit("اللعبة ماشي خدامة")
 
 
-def root_check():
+def root_check(mode):
     if os.geteuid() != 0:
         raise SystemExit(
-            'خاصك root:\n  su -c "$HOME/ffmax-esp-termux/run.sh %s"' % sys.argv[1:1] or "probe"
+            'خاصك root:\n  su -c "$HOME/ffmax-esp-termux/run.sh %s"' % mode
         )
 
 
@@ -251,6 +265,7 @@ def probe():
     print("match =", hex(mgr or 0), "  local =", hex(loc))
     if not loc:
         print("\nالسلسلة مقطوعة. عاود من بعد ما تدخل للوبي/الساحة.")
+        m.close()
         return
 
     print("uid =", m.u32(loc + O.UID), "  team =", m.u32(loc + O.TEAM),
@@ -261,8 +276,11 @@ def probe():
     tfo = m.u64(loc + O.ROOT_TF)
     if okp(tfo):
         cp = m.u64(tfo + O.CACHED)
-        for o in (O.TF_POS, 0x38, 0x24):
-            print("  +0x%02X ->" % o, m.vec3(cp + o))
+        if okp(cp):
+            for o in (O.TF_POS, 0x38, 0x24):
+                print("  +0x%02X ->" % o, m.vec3(cp + o))
+        else:
+            print("  CachedPtr فارغ")
     else:
         print("  CachedTransform فارغ")
 
@@ -276,9 +294,9 @@ def probe():
     print("\n-- Attributes --")
     a = m.u64(loc + O.ATTRS)
     d = m.u64(a + O.ATTR_DICT) if okp(a) else 0
-    if okp(d):
-        ent = m.u64(d + O.DICT_ENTRIES)
-        cnt = m.u32(d + O.DICT_COUNT)
+    ent = m.u64(d + O.DICT_ENTRIES) if okp(d) else 0
+    cnt = m.u32(d + O.DICT_COUNT) if okp(d) else 0
+    if okp(ent) and cnt:
         for i in range(min(cnt, 0x100)):
             e = ent + O.DICT_DATA + i * O.ATTR_STRIDE
             print("  %d : %.2f" % (m.u32(e + O.ATTR_KEY), m.f32(e + O.ATTR_VAL)))
@@ -291,6 +309,7 @@ def probe():
 
     print("\n-- لاعبين --")
     print("  عدد:", len(players(m, mgr, loc)))
+    m.close()
 
 
 # ---------------------------------------------------------------- esp
@@ -303,33 +322,34 @@ def esp():
         font = ImageFont.load_default()
 
     m = Mem(game_pid(), O.SO)
-    _, hh = screen_size()
+    screen_size()                       # تحقق غير باش نتأكدو بلي wm خدام
 
     import shutil
     cols, rows = shutil.get_terminal_size((64, 40))
     sys.stdout.write("\033[2J")
-    subprocess.run(["screencap", "-p", TMP], capture_output=True)
 
     while True:
         t0 = time.time()
-        mgr, loc = chain(m)
-        if not mgr or not loc:
-            time.sleep(0.4)
-            continue
-
-        mx = view_matrix(m, mgr)
-        lp = bone_positions(m, loc)
-        if not mx or not lp:
-            time.sleep(0.2)
-            continue
-        lpos = lp[0]
-        lteam = m.u32(loc + O.TEAM)
-
-        subprocess.run(["screencap", "-p", TMP], capture_output=True)
         try:
+            mgr, loc = chain(m)
+            if not mgr or not loc:
+                time.sleep(0.4)
+                continue
+
+            mx = view_matrix(m, mgr)
+            lp = bone_positions(m, loc)
+            if not mx or not lp:
+                time.sleep(0.2)
+                continue
+            lpos = lp[0]
+            lteam = m.u32(loc + O.TEAM)
+
+            subprocess.run(["screencap", "-p", TMP], capture_output=True)
             img = Image.open(TMP).convert("RGB")
-        except Exception:
+        except (OSError, ValueError):
+            time.sleep(0.3)
             continue
+
         dr = ImageDraw.Draw(img)
         iw, ih = img.size
 
@@ -371,7 +391,11 @@ def esp():
             dr.text((x1, y1 - 34), "%s [%dm]" % (nm, dist), font=font,
                     fill=(255, 255, 0), stroke_width=2, stroke_fill=(0, 0, 0))
 
-        img.save(TMP)
+        try:
+            img.save(TMP)
+        except OSError:
+            continue
+
         sys.stdout.write("\033[H")
         subprocess.run(["chafa", "--size=%dx%d" % (cols, max(rows - 1, 10)),
                         "--symbols=block", "--colors=256", TMP])
@@ -394,7 +418,7 @@ def main():
 
     global O
     O = load(args.build)
-    root_check()
+    root_check(args.mode)
     probe() if args.mode == "probe" else esp()
 
 
