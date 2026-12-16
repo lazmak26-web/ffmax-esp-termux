@@ -23,7 +23,7 @@ PKG = "com.dts.freefiremax"
 MAX_DRAW = 25
 SYSBIN = "/system/bin"
 
-OV = {}          # overrides من سطر الأوامر: gf / mo / lo
+OV = {}          # overrides: gf / mo / lo
 
 
 def sysbin(name):
@@ -164,17 +164,6 @@ def obj_name(m, o):
     return cls_name(m, k) if okp(k) else "?"
 
 
-def dump_obj(m, o, span=0x600, want=None):
-    for off in range(0, span, 8):
-        v = m.u64(o + off)
-        if not okp(v):
-            continue
-        nm = obj_name(m, v)
-        if want and want not in nm:
-            continue
-        print("    +0x%03X  %#x  %s" % (off, v, nm))
-
-
 def pkg_version():
     try:
         out = subprocess.run([sysbin("dumpsys"), "package", PKG],
@@ -190,7 +179,7 @@ def scan():
     m = Mem(game_pid(), O.SO)
     print("pid   =", m.pid)
     print("base  =", hex(m.base))
-    print("ver   =", pkg_version(), " (ملف الـoffsets كيقول %s)" % O.BUILD)
+    print("ver   =", pkg_version(), " (الملف كيقول %s)" % O.BUILD)
     print()
 
     ro = ranges(m, want=None)
@@ -198,7 +187,7 @@ def scan():
     names = find_bytes(m, ro, b"GameFacade\0", 16)
     print("GameFacade strings:", [hex(x) for x in names[:8]] or "والو")
     if not names:
-        print("\nالأسماء يمكن مشفرة فهاد الـbuild — جرب build آخر ولا dump.cs.")
+        print("\nالأسماء مشفرة فهاد الـbuild — جرب build آخر ولا dump.cs.")
         m.close()
         return
 
@@ -228,7 +217,7 @@ def scan():
             best = (a, sf, mg)
 
     if not best:
-        print("\nما لقيتش GameFacade محلول. اللعبة خدامة؟ نتا فاللوبي؟")
+        print("\nما لقيت GameFacade محلول. اللعبة خدامة؟ نتا فاللوبي؟")
         m.close()
         return
 
@@ -262,7 +251,8 @@ def scan():
             if okp(dd):
                 print("    +0x%03X cnt=%d" % (d, m.u32(dd + O.DICT_COUNT)))
 
-    print("\nشغل:  probe --gf %#x --mo %#x" % (a, found[0][0] if found else 0))
+    if found:
+        print("\nشغل:  probe --gf %#x --mo %#x" % (a, found[0][0]))
     m.close()
 
 
@@ -434,7 +424,7 @@ def probe():
     m = Mem(game_pid(), O.SO)
     print("pid  =", m.pid, "  base =", hex(m.base))
     if OV:
-        print("overrides:", OV)
+        print("overrides:", {k: hex(v) for k, v in OV.items()})
     slot = m.u64(OV.get("gf") or (m.base + O.GAMEFACADE))
     print("slot =", hex(slot), "(0x20011a9b = Assembly-CSharp مازال ما تحملش)")
 
