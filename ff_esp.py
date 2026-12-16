@@ -213,14 +213,21 @@ def w2s(mx, x, y, z, w, h):
 
 # ---------------------------------------------------------------- نظام
 def screen_size():
-    out = subprocess.run(["wm", "size"], capture_output=True, text=True).stdout
-    mm = re.search(r"(\d+)x(\d+)", out)
-    return (int(mm.group(1)), int(mm.group(2))) if mm else (1080, 2400)
+    try:
+        out = subprocess.run([sysbin("wm"), "size"], capture_output=True,
+                             text=True).stdout
+        mm = re.search(r"(\d+)x(\d+)", out)
+        if mm:
+            return int(mm.group(1)), int(mm.group(2))
+    except Exception:
+        pass
+    return 1080, 2400
 
 
 def game_pid():
     for name in (PKG, PKG + ":unity"):
-        r = subprocess.run(["pidof", name], capture_output=True, text=True).stdout.split()
+        r = subprocess.run([sysbin("pidof"), name], capture_output=True,
+                   text=True).stdout.split()
         if r:
             return int(r[0])
     raise SystemExit("اللعبة ماشي خدامة")
