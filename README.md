@@ -13,7 +13,7 @@ ESP خارجي لـFree Fire MAX على Termux بالـroot. بلا Frida، بل
 
 ```bash
 pkg install git
-git clone https://github.com/<user>/ffmax-esp-termux
+git clone https://github.com/lazmak26-web/ffmax-esp-termux
 cd ffmax-esp-termux
 bash install.sh
 termux-setup-storage
