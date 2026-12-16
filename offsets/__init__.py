@@ -1,3 +1,4 @@
+cat > offsets/__init__.py <<'EOF'
 """تحميل ملفات الـoffsets حسب الـbuild."""
 import importlib
 import pkgutil
@@ -15,3 +16,4 @@ def load(name):
         raise SystemExit("[!] build ماشي معروف: %s\nالمتوفر: %s"
                          % (name, ", ".join(builds) or "والو"))
     return importlib.import_module("%s.%s" % (__name__, name))
+EOF
