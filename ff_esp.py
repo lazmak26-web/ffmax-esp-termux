@@ -1,6 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/python3
 """ESP خارجي لـFree Fire MAX · Termux + root.
 
+    su -c "$HOME/ffmax-esp-termux/run.sh scan"
     su -c "$HOME/ffmax-esp-termux/run.sh probe"
     su -c "$HOME/ffmax-esp-termux/run.sh esp"
 
@@ -20,8 +21,9 @@ from offsets import available, load
 TMP = "/sdcard/ff_esp.png"
 PKG = "com.dts.freefiremax"
 MAX_DRAW = 25
-
 SYSBIN = "/system/bin"
+
+OV = {}          # overrides من سطر الأوامر: gf / mo / lo
 
 
 def sysbin(name):
@@ -42,7 +44,7 @@ class Mem:
                 if so not in ln:
                     continue
                 parts = ln.split()
-                if len(parts) < 6:          # mapping بلا مسار
+                if len(parts) < 6:
                     continue
                 a = int(parts[0].split("-")[0], 16)
                 if not self.base or a < self.base:
@@ -94,6 +96,176 @@ class Mem:
         return b.decode("utf-16-le", "ignore").strip() if b else ""
 
 
+# ---------------------------------------------------------------- بحث
+def ranges(m, want=None, so=None):
+    so = so or O.SO
+    out = []
+    with open("/proc/%d/maps" % m.pid) as f:
+        for ln in f:
+            if so not in ln:
+                continue
+            parts = ln.split()
+            if len(parts) < 2 or (want and want not in parts[1]):
+                continue
+            lo, hi = (int(x, 16) for x in parts[0].split("-"))
+            if hi > lo:
+                out.append((lo, hi))
+    return out
+
+
+def find_bytes(m, rng, needle, limit=32):
+    hits, CH = [], 1 << 20
+    for lo, hi in rng:
+        off = lo
+        while off < hi and len(hits) < limit:
+            n = min(CH, hi - off)
+            buf = m.raw(off, n)
+            if buf:
+                i = buf.find(needle)
+                while i >= 0 and len(hits) < limit:
+                    hits.append(off + i)
+                    i = buf.find(needle, i + 1)
+            off += n
+    return hits
+
+
+def scan_qwords(m, rng, pred):
+    CH = 1 << 20
+    for lo, hi in rng:
+        off = lo
+        while off < hi:
+            n = min(CH, hi - off)
+            buf = m.raw(off, n)
+            if buf:
+                for i in range(0, n - 7, 8):
+                    v = struct.unpack_from("<Q", buf, i)[0]
+                    if pred(v):
+                        yield off + i, v
+            off += n
+
+
+def cstr(m, a, n=48):
+    if not okp(a):
+        return ""
+    b = m.raw(a, n)
+    return b.split(b"\0")[0].decode("ascii", "ignore") if b else ""
+
+
+def cls_name(m, cls):
+    return cstr(m, m.u64(cls + 0x10))
+
+
+def cls_ns(m, cls):
+    return cstr(m, m.u64(cls + 0x18))
+
+
+def obj_name(m, o):
+    k = m.u64(o)
+    return cls_name(m, k) if okp(k) else "?"
+
+
+def dump_obj(m, o, span=0x600, want=None):
+    for off in range(0, span, 8):
+        v = m.u64(o + off)
+        if not okp(v):
+            continue
+        nm = obj_name(m, v)
+        if want and want not in nm:
+            continue
+        print("    +0x%03X  %#x  %s" % (off, v, nm))
+
+
+def pkg_version():
+    try:
+        out = subprocess.run([sysbin("dumpsys"), "package", PKG],
+                             capture_output=True, text=True).stdout
+        mm = re.search(r"versionName=(\S+)", out)
+        return mm.group(1) if mm else "?"
+    except Exception:
+        return "?"
+
+
+# ---------------------------------------------------------------- scan
+def scan():
+    m = Mem(game_pid(), O.SO)
+    print("pid   =", m.pid)
+    print("base  =", hex(m.base))
+    print("ver   =", pkg_version(), " (ملف الـoffsets كيقول %s)" % O.BUILD)
+    print()
+
+    ro = ranges(m, want=None)
+    wo = ranges(m, want="w")
+    names = find_bytes(m, ro, b"GameFacade\0", 16)
+    print("GameFacade strings:", [hex(x) for x in names[:8]] or "والو")
+    if not names:
+        print("\nالأسماء يمكن مشفرة فهاد الـbuild — جرب build آخر ولا dump.cs.")
+        m.close()
+        return
+
+    cands, seen = [], set()
+    for na in names[:6]:
+        for a, v in scan_qwords(m, wo, lambda q, na=na: q == na):
+            cls = a - 0x10
+            if cls in seen or not okp(m.u64(cls)):
+                continue
+            sf = m.u64(cls + O.SF)
+            if not okp(sf):
+                continue
+            seen.add(cls)
+            cands.append((a, cls, sf))
+
+    print("مرشحين:", len(cands))
+    best = None
+    for i, (a, cls, sf) in enumerate(cands):
+        print("\n[%d] slot=%#x  offset=%#x  ns=%r name=%r"
+              % (i, a, a - m.base, cls_ns(m, cls), cls_name(m, cls)))
+        mg = m.u64(sf + O.SF_MG)
+        if not okp(mg):
+            print("    MG+0x%X = 0" % O.SF_MG)
+            continue
+        print("    +0x%X -> %#x  (%s)" % (O.SF_MG, mg, obj_name(m, mg)))
+        if best is None:
+            best = (a, sf, mg)
+
+    if not best:
+        print("\nما لقيتش GameFacade محلول. اللعبة خدامة؟ نتا فاللوبي؟")
+        m.close()
+        return
+
+    a, sf, mg = best
+    print("\n=== أحسن مرشح: slot=%#x (offset %#x) ===" % (a, a - m.base))
+    print("-- MatchGame: كنقلب على offset ديال MatchManager --")
+    found = []
+    for off in range(0, 0x400, 8):
+        v = m.u64(mg + off)
+        if not okp(v):
+            continue
+        nm = obj_name(m, v)
+        if "Match" in nm:
+            print("    +0x%03X -> %#x  %s" % (off, v, nm))
+            found.append((off, v))
+    if not found:
+        print("    والو — دخل للساحة وعاود scan")
+
+    for off, mgr in found:
+        print("\n-- %s @ +0x%X: كنقلب على LocalPlayer --" % (obj_name(m, mgr), off))
+        for o2 in range(0, 0x800, 8):
+            v = m.u64(mgr + o2)
+            if not okp(v):
+                continue
+            nm = obj_name(m, v)
+            if "Player" in nm or "Entity" in nm:
+                print("    +0x%03X -> %#x  %s" % (o2, v, nm))
+        print("  dicts:")
+        for d in O.DICTS:
+            dd = m.u64(mgr + d)
+            if okp(dd):
+                print("    +0x%03X cnt=%d" % (d, m.u32(dd + O.DICT_COUNT)))
+
+    print("\nشغل:  probe --gf %#x --mo %#x" % (a, found[0][0] if found else 0))
+    m.close()
+
+
 # ---------------------------------------------------------------- مجموعات
 def dict_vals(m, d):
     if not okp(d):
@@ -122,7 +294,8 @@ def list_items(m, lst):
 
 
 def chain(m):
-    cls = m.u64(m.base + O.GAMEFACADE)
+    gf = OV.get("gf") or (m.base + O.GAMEFACADE)
+    cls = m.u64(gf)
     if not okp(cls):
         return None, 0
     sf = m.u64(cls + O.SF)
@@ -131,10 +304,12 @@ def chain(m):
     mg = m.u64(sf + O.SF_MG)
     if not okp(mg):
         return None, 0
-    mgr = m.u64(mg + O.MG_MATCH)
+    mgr = m.u64(mg + (OV.get("mo") or O.MG_MATCH))
     if not okp(mgr):
         return None, 0
-    loc = m.u64(mgr + O.MATCH_LOCAL) or m.u64(mgr + O.MATCH_LOCAL_B)
+    loc = m.u64(mgr + (OV.get("lo") or O.MATCH_LOCAL))
+    if not okp(loc):
+        loc = m.u64(mgr + O.MATCH_LOCAL_B)
     return mgr, (loc if okp(loc) else 0)
 
 
@@ -163,7 +338,7 @@ def bone_positions(m, p):
             continue
         tf = m.u64(v + O.NODE_TF)
         if not okp(tf):
-            tf = v                      # 0x788 = Transform خام، ماشي نود
+            tf = v
         cp = m.u64(tf + O.CACHED)
         if not okp(cp):
             continue
@@ -241,7 +416,7 @@ def game_pid():
             r = subprocess.run([sysbin("pidof"), name], capture_output=True,
                                text=True).stdout.split()
         except FileNotFoundError:
-            raise SystemExit("pidof ماشي موجود فـ/system/bin")
+            raise SystemExit("pidof ماشي موجود")
         if r:
             return int(r[0])
     raise SystemExit("اللعبة ماشي خدامة")
@@ -258,13 +433,15 @@ def root_check(mode):
 def probe():
     m = Mem(game_pid(), O.SO)
     print("pid  =", m.pid, "  base =", hex(m.base))
-    slot = m.u64(m.base + O.GAMEFACADE)
+    if OV:
+        print("overrides:", OV)
+    slot = m.u64(OV.get("gf") or (m.base + O.GAMEFACADE))
     print("slot =", hex(slot), "(0x20011a9b = Assembly-CSharp مازال ما تحملش)")
 
     mgr, loc = chain(m)
     print("match =", hex(mgr or 0), "  local =", hex(loc))
     if not loc:
-        print("\nالسلسلة مقطوعة. عاود من بعد ما تدخل للوبي/الساحة.")
+        print("\nالسلسلة مقطوعة. جرب:  scan")
         m.close()
         return
 
@@ -322,7 +499,6 @@ def esp():
         font = ImageFont.load_default()
 
     m = Mem(game_pid(), O.SO)
-    screen_size()                       # تحقق غير باش نتأكدو بلي wm خدام
 
     import shutil
     cols, rows = shutil.get_terminal_size((64, 40))
@@ -406,20 +582,31 @@ def esp():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=("probe", "esp", "builds"))
+    ap.add_argument("mode", choices=("scan", "probe", "esp", "builds"))
     ap.add_argument("--build", default="ffmax_2_136_1")
+    ap.add_argument("--gf", type=lambda s: int(s, 0), help="slot ديال GameFacade (عنوان مطلق)")
+    ap.add_argument("--mo", type=lambda s: int(s, 0), help="offset MatchGame->MatchManager")
+    ap.add_argument("--lo", type=lambda s: int(s, 0), help="offset MatchManager->LocalPlayer")
     args = ap.parse_args()
 
     if args.mode == "builds":
         for b in available():
-            mod = load(b)
-            print("%-22s %s" % (b, getattr(mod, "BUILD", "?")))
+            print("%-22s %s" % (b, getattr(load(b), "BUILD", "?")))
         return
 
     global O
     O = load(args.build)
+    for k in ("gf", "mo", "lo"):
+        if getattr(args, k) is not None:
+            OV[k] = getattr(args, k)
+
     root_check(args.mode)
-    probe() if args.mode == "probe" else esp()
+    if args.mode == "scan":
+        scan()
+    elif args.mode == "probe":
+        probe()
+    else:
+        esp()
 
 
 if __name__ == "__main__":
