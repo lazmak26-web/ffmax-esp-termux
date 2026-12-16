@@ -2,10 +2,10 @@
 set -e
 
 pkg install -y python chafa root-repo
-pip install --quiet --upgrade pillow
+pip install --quiet --upgrade pillow || pkg install -y python-pillow
 
 chmod +x ff_esp.py run.sh
-termux-setup-storage
+termux-setup-storage || echo "[!] الصلاحية ماشي معطية — عاود termux-setup-storage بيدك"
 
 echo
 echo "[ok] التثبيت كمل."
