@@ -230,7 +230,8 @@ def pick_tmp():
 
 
 def chain(m):
-    gf = OV["gf"] if "gf" in OV else m.u64(m.base + O.GAMEFACADE)
+    gf_slot = OV["gf"] if "gf" in OV else m.base + O.GAMEFACADE
+    gf = m.u64(gf_slot)
     if not okp(gf):
         return None, 0
     cls = m.u64(gf)
@@ -239,24 +240,34 @@ def chain(m):
     sf = m.u64(cls + O.SF)
     if not okp(sf):
         return None, 0
-    mg_field = m.u64(sf + O.SF_MG)
+    mg_field = m.u64(sf + O.FACADE_MATCHGAME)      # 0x8 -> MatchGame*
     if not okp(mg_field):
         return None, 0
-    mo = OV["mo"] if "mo" in OV else O.MG_MATCH
-    mgr = m.u64(mg_field + mo)
+    mgr = m.u64(mg_field + O.BASEGAME_MATCH)       # 0x90 -> HGLGCJPLLHH*
     if not okp(mgr):
         return None, 0
-    lo = OV["lo"] if "lo" in OV else O.MATCH_LOCAL
-    loc = m.u64(mgr + lo)
+    loc = m.u64(mgr + O.MATCH_LOCAL)               # 0xD8
     if not okp(loc):
-        loc = m.u64(mgr + O.MATCH_LOCAL_B)
+        loc = m.u64(mgr + O.MATCH_LOCAL_B)         # 0x680 fallback
         if not okp(loc):
             return None, 0
     return mgr, loc
 
 
-def view_matrix(m, loc):
-    b = m.raw(loc + O.MATRIX, 64)
+def view_matrix(m, mgr):
+    """worldToCameraMatrix من native Camera. mgr = HGLGCJPLLHH*."""
+    ccm = m.u64(mgr + O.MATCH_CAMERAMGR)
+    if not okp(ccm):
+        return None
+    cam = m.u64(ccm + O.CCM_CAMERA_A)
+    if not okp(cam):
+        cam = m.u64(ccm + O.CCM_CAMERA_A + 8)      # CameraB
+        if not okp(cam):
+            return None
+    cached = m.u64(cam + O.CAMERA_INTPTR)
+    if not okp(cached):
+        return None
+    b = m.raw(cached + O.CAMERA_MATRIX, 64)
     if not b:
         return None
     mx = struct.unpack("<16f", b)
@@ -284,9 +295,12 @@ def bone_positions(m, p):
         v = m.u64(p + off)
         if not okp(v):
             continue
-        tf = m.u64(v + O.NODE_TF)
-        if not okp(tf):
+        if off in O.BONE_DIRECT:
             tf = v
+        else:
+            tf = m.u64(v + O.NODE_TF)
+            if not okp(tf):
+                tf = v
         cp = m.u64(tf + O.CACHED)
         if not okp(cp):
             continue
@@ -432,14 +446,17 @@ def probe():
         if not okp(sf):
             print("[!] static_fields ماشي صالح")
             return
-        mo = OV["mo"] if "mo" in OV else O.MG_MATCH
-        mgr = m.u64(m.u64(sf + O.SF_MG) + mo)
+        mg_field = m.u64(sf + O.FACADE_MATCHGAME)
+        print("MatchGame = %#x" % mg_field)
+        if not okp(mg_field):
+            print("[!] MatchGame ماشي صالح")
+            return
+        mgr = m.u64(mg_field + O.BASEGAME_MATCH)
         print("mgr = %#x" % mgr)
         if not okp(mgr):
             print("[!] manager ماشي صالح")
             return
-        lo = OV["lo"] if "lo" in OV else O.MATCH_LOCAL
-        loc = m.u64(mgr + lo)
+        loc = m.u64(mgr + O.MATCH_LOCAL)
         if not okp(loc):
             loc = m.u64(mgr + O.MATCH_LOCAL_B)
         print("local = %#x" % loc)
@@ -464,6 +481,8 @@ def probe():
         print("bones =", len(bp))
         for v in bp[:4]:
             print("   ", v)
+        mx = view_matrix(m, mgr)
+        print("matrix =", "ok" if mx else "FAIL")
         print("players =", len(players(m, mgr, loc)))
 
 
@@ -500,7 +519,7 @@ def esp():
                         time.sleep(0.4)
                         continue
 
-                    mx = view_matrix(m, loc)
+                    mx = view_matrix(m, mgr)
                     if not mx:
                         time.sleep(0.2)
                         continue
