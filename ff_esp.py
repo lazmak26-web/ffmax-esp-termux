@@ -21,6 +21,12 @@ TMP = "/sdcard/ff_esp.png"
 PKG = "com.dts.freefiremax"
 MAX_DRAW = 25
 
+SYSBIN = "/system/bin"
+
+
+def sysbin(name):
+    p = os.path.join(SYSBIN, name)
+    return p if os.path.exists(p) else name
 
 def okp(v):
     return 0x10000 <= v < 0x7FFFFFFFFFFF and (v & 3) == 0
